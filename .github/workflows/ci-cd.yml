@@ -1,0 +1,147 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}/payments-api
+
+jobs:
+  # ─── Unit Tests ───────────────────────────────────────────────────────────────
+  test:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: true
+          cache-dependency-path: api/go.sum
+
+      - name: Run unit tests
+        working-directory: api
+        run: go test ./... -v -coverprofile=coverage.out
+
+      - name: Upload coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: api/coverage.out
+
+  # ─── Build & Push Image ───────────────────────────────────────────────────────
+  build:
+    name: Build Container
+    runs-on: ubuntu-latest
+    needs: test
+    outputs:
+      image_tag: ${{ steps.meta.outputs.tags }}
+      deploy_time: ${{ steps.deploy_time.outputs.time }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Record deploy start time (DORA - Lead Time)
+        id: deploy_time
+        run: echo "time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=sha,prefix=sha-
+            type=ref,event=branch
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build and push API image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./api
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+  # ─── Integration Tests (Docker Compose) ──────────────────────────────────────
+  integration:
+    name: Integration Tests
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start services
+        run: docker compose up -d --build
+
+      - name: Wait for API to be healthy
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8080/health; then
+              echo "API is up"
+              exit 0
+            fi
+            echo "Waiting... ($i)"
+            sleep 2
+          done
+          echo "API failed to start"
+          docker compose logs
+          exit 1
+
+      - name: Run post-deploy tests
+        run: |
+          chmod +x tests/post_deploy_test.sh
+          API_URL=http://localhost:8080 bash tests/post_deploy_test.sh
+
+      - name: Collect DORA metrics
+        if: always()
+        run: |
+          echo "=== DORA Metrics ==="
+          echo "Deployment Frequency: 1 deploy triggered at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "Commit SHA: ${{ github.sha }}"
+          echo "Branch: ${{ github.ref_name }}"
+          echo "Test result: ${{ job.status }}"
+
+      - name: Print logs on failure
+        if: failure()
+        run: docker compose logs
+
+      - name: Teardown
+        if: always()
+        run: docker compose down
+
+  # ─── DORA Summary ─────────────────────────────────────────────────────────────
+  dora:
+    name: DORA Metrics Summary
+    runs-on: ubuntu-latest
+    needs: [build, integration]
+    if: always()
+    steps:
+      - name: Compute DORA metrics
+        run: |
+          COMMIT_TIME="${{ github.event.head_commit.timestamp }}"
+          DEPLOY_TIME="${{ needs.build.outputs.deploy_time }}"
+          STATUS="${{ needs.integration.result }}"
+
+          echo "=== DORA Metrics ==="
+          echo "Deployment Frequency : 1 deployment this run"
+          echo "Commit time          : $COMMIT_TIME"
+          echo "Deploy time          : $DEPLOY_TIME"
+          echo "Integration result   : $STATUS"
+          if [[ "$STATUS" == "success" ]]; then
+            echo "Change Failure Rate  : 0 (this deploy passed)"
+          else
+            echo "Change Failure Rate  : 1 (this deploy FAILED — check logs)"
+          fi

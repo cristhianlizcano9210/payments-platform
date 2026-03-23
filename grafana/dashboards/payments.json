@@ -1,0 +1,50 @@
+{
+  "title": "Payments Platform",
+  "uid": "payments-main",
+  "version": 1,
+  "schemaVersion": 38,
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Requests per Vendor",
+      "type": "timeseries",
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+      "targets": [{
+        "expr": "sum(rate(payments_requests_total[1m])) by (vendor)",
+        "legendFormat": "{{vendor}}"
+      }]
+    },
+    {
+      "id": 2,
+      "title": "Success vs Failure Rate",
+      "type": "timeseries",
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+      "targets": [{
+        "expr": "sum(rate(payments_requests_total[1m])) by (status)",
+        "legendFormat": "{{status}}"
+      }]
+    },
+    {
+      "id": 3,
+      "title": "P99 Latency per Vendor (s)",
+      "type": "timeseries",
+      "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
+      "targets": [{
+        "expr": "histogram_quantile(0.99, sum(rate(payments_request_duration_seconds_bucket[1m])) by (le, vendor))",
+        "legendFormat": "p99 {{vendor}}"
+      }]
+    },
+    {
+      "id": 4,
+      "title": "TxHash Confirmations",
+      "type": "stat",
+      "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8},
+      "targets": [{
+        "expr": "sum(payments_txhash_confirmations_total) by (result)",
+        "legendFormat": "{{result}}"
+      }]
+    }
+  ],
+  "time": {"from": "now-1h", "to": "now"}
+}
