@@ -29,39 +29,63 @@ The local environment is fully functional via Docker Compose; cloud deployment u
 
 ### Cloud (AWS — Terraform, not deployed)
 
-```
-Internet
-    │
-    ▼
-┌───────────────────────────────────────────────────┐
-│                     VPC                           │
-│                                                   │
-│  Public Subnets (2 AZs)                           │
-│  ┌──────────────────────────────────────────┐     │
-│  │  Application Load Balancer (HTTPS/443)   │     │
-│  │  → HTTP/80 redirects to HTTPS            │     │
-│  └──────────────────┬───────────────────────┘     │
-│                     │                             │
-│  Private Subnets (2 AZs)                          │
-│  ┌──────────────────▼───────────────────────┐     │
-│  │       ECS Fargate Service (2 tasks)      │     │
-│  │       payments-api container :8080       │     │
-│  └──────────────────┬───────────────────────┘     │
-│                     │                             │
-│  ┌──────────────────▼───────────────────────┐     │
-│  │  SSM Parameter Store (secrets)           │     │
-│  │  CloudWatch Logs (30-day retention)      │     │
-│  └──────────────────────────────────────────┘     │
-└───────────────────────────────────────────────────┘
+```mermaid
+graph TD
+    Internet(["🌐 Internet"])
+    R53["Route 53\nDNS"]
+    WAF["WAF\nWeb Application Firewall"]
+
+    subgraph VPC ["VPC (us-east-1)"]
+        subgraph PUB ["Public Subnets — AZ-1a / AZ-1b"]
+            ALB["Application Load Balancer\nHTTPS :443 / HTTP :80 → redirect"]
+            NAT["NAT Gateway\n(outbound only)"]
+        end
+
+        subgraph PRIV ["Private Subnets — AZ-1a / AZ-1b"]
+            TASK1["ECS Fargate Task 1\npayments-api :8080"]
+            TASK2["ECS Fargate Task 2\npayments-api :8080"]
+            ASG["Auto Scaling Policy\nCPU > 70% → scale out"]
+        end
+    end
+
+    subgraph SUPPORT ["AWS Support Services"]
+        ECR["ECR\nContainer Registry"]
+        SSM["SSM Parameter Store\nSecureString / KMS"]
+        CW["CloudWatch Logs\n30-day retention"]
+        CT["CloudTrail\nAudit all API calls"]
+    end
+
+    subgraph TFSTATE ["Terraform State"]
+        S3["S3 Bucket\nencrypt=true + versioning"]
+        DDB["DynamoDB\nState Lock"]
+    end
+
+    Internet --> R53
+    R53 --> WAF
+    WAF --> ALB
+    ALB --> TASK1
+    ALB --> TASK2
+    TASK1 & TASK2 --> NAT
+    TASK1 & TASK2 --> ECR
+    TASK1 & TASK2 --> SSM
+    TASK1 & TASK2 --> CW
+    ASG -.->|scales| TASK1
+    ASG -.->|scales| TASK2
+    CW --> CT
+    S3 --- DDB
 ```
 
 **Key cloud decisions:**
 - ECS tasks run in **private subnets** — no direct internet access
-- ALB in **public subnets** with HTTPS only (TLS 1.3)
-- HTTP → HTTPS redirect enforced at ALB level
-- NAT Gateways allow outbound-only traffic from private subnets
-- Secrets stored in **SSM Parameter Store** (SecureString / KMS encrypted)
-- State stored in **S3 + DynamoDB locking** per environment
+- ALB in **public subnets** with HTTPS only (TLS 1.3), HTTP → HTTPS redirect
+- WAF frente al ALB — rate limiting y protección para API de pagos
+- Route 53 para DNS — nunca exponer el DNS del ALB directamente
+- NAT Gateways permiten tráfico saliente desde subnets privadas
+- Auto Scaling — sube/baja tasks según CPU, sin intervención manual
+- ECR — registry de imágenes dentro de la misma cuenta AWS
+- Secrets en **SSM Parameter Store** (SecureString / KMS)
+- CloudTrail — audit log de todas las llamadas a AWS APIs (SOC 2)
+- Estado Terraform en **S3 + DynamoDB** por ambiente
 
 ---
 
